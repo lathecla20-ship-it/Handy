@@ -85,6 +85,7 @@ fn finish_without_text(
     sample_count: usize,
     stop_time: Instant,
 ) {
+    crate::target_field::clear();
     if input_silent {
         warn!("The microphone sent only digital silence; nothing was transcribed");
         notices::raise(
@@ -518,6 +519,10 @@ impl ShortcutAction for TranscribeAction {
         let start_time = Instant::now();
         debug!("TranscribeAction::start called for binding: {}", binding_id);
 
+        // Detect immediately whether an editable text field is focused before
+        // any UI/tray updates can affect focus.
+        let target_mode = crate::target_field::capture_at_start();
+
         // Load model in the background
         let tm = app.state::<Arc<TranscriptionManager>>();
         let rm = app.state::<Arc<AudioRecordingManager>>();
@@ -540,6 +545,7 @@ impl ShortcutAction for TranscribeAction {
         if !tm.is_model_loaded() {
             if selected_model.is_empty() {
                 warn!("Not starting recording: no model is selected");
+                crate::target_field::clear();
                 tm.raise_no_model_selected();
                 return;
             }
@@ -548,6 +554,7 @@ impl ShortcutAction for TranscribeAction {
                 .get_model_path(&selected_model)
             {
                 warn!("Not starting recording: no model can transcribe it ({})", e);
+                crate::target_field::clear();
                 if !load_started {
                     tm.raise_model_load_failed(&selected_model, &e);
                 }
@@ -596,14 +603,21 @@ impl ShortcutAction for TranscribeAction {
         }
         let plan_elapsed = plan_started.elapsed();
 
-        // Sizing the overlay follows the same advertised capability. A model that
-        // doesn't stream (or whose capability is not known yet) gets the compact
-        // pill instead of an oversized transparent live window.
+        // Case A (EditableField): show only the discreet bottom-right audio-wave
+        // circle while transcribing directly into the saved text field.
+        // Case B (NoTargetField): show the full visible floating overlay with live transcription.
         let overlay_started = Instant::now();
-        match settings.overlay_style {
-            OverlayStyle::Live if model_supports_streaming => utils::show_streaming_overlay(app),
-            OverlayStyle::Live | OverlayStyle::Minimal => show_recording_overlay(app),
-            OverlayStyle::None => {} // show_overlay_state no-ops on None anyway
+        match target_mode {
+            crate::target_field::DictationTargetMode::EditableField => {
+                utils::show_orb_overlay(app);
+            }
+            crate::target_field::DictationTargetMode::NoTargetField => {
+                if model_supports_streaming {
+                    utils::show_streaming_overlay(app);
+                } else {
+                    show_recording_overlay(app);
+                }
+            }
         }
         // Everything above runs before capture can begin, so each span here is
         // added keypress->capture latency.
@@ -680,6 +694,7 @@ impl ShortcutAction for TranscribeAction {
         } else {
             // Starting failed (for example due to blocked microphone permissions).
             // Revert UI state so we don't stay stuck in the recording overlay.
+            crate::target_field::clear();
             tm.cancel_stream();
             set_tray_state(app, TrayIconState::Idle);
             if let Some(err) = recording_error {
@@ -714,19 +729,24 @@ impl ShortcutAction for TranscribeAction {
         let tm = Arc::clone(&app.state::<Arc<TranscriptionManager>>());
         let hm = Arc::clone(&app.state::<Arc<HistoryManager>>());
 
+        let target_mode = crate::target_field::current_mode();
+        let is_invisible_target =
+            target_mode == crate::target_field::DictationTargetMode::EditableField;
+
         set_tray_state(app, TrayIconState::Transcribing);
-        // Stop should give immediate visual feedback. Live streaming can keep
-        // the larger panel, but it still switches from listening to a working
-        // spinner while the stream finalizes. Non-streaming paths use the
-        // compact transcribing pill (None no-ops in show_*).
+        // Stop should give immediate visual feedback in Case B (NoTargetField).
+        // In Case A (EditableField), Handy remains completely invisible.
         let style = get_settings(app).overlay_style;
         // Capture this before finalizing the stream so every later working state
         // targets the same overlay that was shown for this transcription.
-        let use_streaming_overlay = should_use_streaming_overlay(style, tm.is_streaming());
-        if use_streaming_overlay {
-            tm.emit_stream_working(StreamWorkKind::Transcribing);
-        } else {
-            show_transcribing_overlay(app);
+        let use_streaming_overlay =
+            !is_invisible_target && should_use_streaming_overlay(style, tm.is_streaming());
+        if !is_invisible_target {
+            if use_streaming_overlay {
+                tm.emit_stream_working(StreamWorkKind::Transcribing);
+            } else {
+                show_transcribing_overlay(app);
+            }
         }
 
         // Unmute before playing audio feedback so the stop sound is audible
@@ -759,6 +779,7 @@ impl ShortcutAction for TranscribeAction {
 
                 if rm.was_cancelled_since(cancel_generation) {
                     debug!("Transcription operation cancelled after recording stop");
+                    crate::target_field::clear();
                     tm.cancel_stream();
                     utils::hide_recording_overlay(&ah);
                     set_tray_state(&ah, TrayIconState::Idle);
@@ -815,6 +836,7 @@ impl ShortcutAction for TranscribeAction {
 
                     if rm.was_cancelled_since(cancel_generation) {
                         debug!("Transcription operation cancelled before output handling");
+                        crate::target_field::clear();
                         utils::hide_recording_overlay(&ah);
                         set_tray_state(&ah, TrayIconState::Idle);
                         return;
@@ -831,7 +853,7 @@ impl ShortcutAction for TranscribeAction {
                                 utils::redact_text(&transcription)
                             );
 
-                            if post_process {
+                            if post_process && !is_invisible_target {
                                 if use_streaming_overlay {
                                     tm.emit_stream_working(StreamWorkKind::Polishing);
                                 } else {
@@ -845,6 +867,7 @@ impl ShortcutAction for TranscribeAction {
                             .await
                             else {
                                 debug!("Transcription operation cancelled during output handling");
+                                crate::target_field::clear();
                                 utils::hide_recording_overlay(&ah);
                                 set_tray_state(&ah, TrayIconState::Idle);
                                 return;
@@ -852,6 +875,7 @@ impl ShortcutAction for TranscribeAction {
 
                             if rm.was_cancelled_since(cancel_generation) {
                                 debug!("Transcription operation cancelled before paste");
+                                crate::target_field::clear();
                                 utils::hide_recording_overlay(&ah);
                                 set_tray_state(&ah, TrayIconState::Idle);
                                 return;
@@ -880,6 +904,7 @@ impl ShortcutAction for TranscribeAction {
                             .await
                             else {
                                 debug!("Transcription operation cancelled during hook");
+                                crate::target_field::clear();
                                 utils::hide_recording_overlay(&ah);
                                 set_tray_state(&ah, TrayIconState::Idle);
                                 return;
@@ -904,6 +929,7 @@ impl ShortcutAction for TranscribeAction {
                                             debug!(
                                                 "Transcription operation cancelled before paste"
                                             );
+                                            crate::target_field::clear();
                                             utils::hide_recording_overlay(&ah_clone);
                                             set_tray_state(&ah_clone, TrayIconState::Idle);
                                             return;
@@ -913,46 +939,96 @@ impl ShortcutAction for TranscribeAction {
                                         // UI while this paste ran.
                                         let owns_ui =
                                             || RECORDING_SESSION.load(Ordering::SeqCst) == session;
-                                        let (outcome, notice) =
-                                            match utils::paste(final_text, ah_clone.clone()) {
-                                                Ok(utils::PasteOutcome::Pasted) => {
-                                                    debug!(
-                                                        "Text pasted successfully in {:?}",
-                                                        paste_time.elapsed()
-                                                    );
-                                                    // Leave a newer session's notice alone.
-                                                    if owns_ui() {
-                                                        notices::clear(
-                                                            &ah_clone,
-                                                            NoticeSource::Dictation,
+                                        let (outcome, notice) = match target_mode {
+                                            crate::target_field::DictationTargetMode::EditableField => {
+                                                // Case A: finalize any remaining text into the saved
+                                                // target field (even if focus moved elsewhere) and
+                                                // press Enter automatically to submit/confirm.
+                                                match crate::target_field::finalize_and_submit(
+                                                    &final_text,
+                                                ) {
+                                                    Ok(()) => {
+                                                        debug!(
+                                                            "Saved target finalized and submitted in {:?}",
+                                                            paste_time.elapsed()
                                                         );
+                                                        if owns_ui() {
+                                                            notices::clear(
+                                                                &ah_clone,
+                                                                NoticeSource::Dictation,
+                                                            );
+                                                        }
+                                                        let notice = post_process_failed.then(|| {
+                                                            Notice::new(
+                                                                NoticeCode::PostProcessFailed,
+                                                                NoticeSource::Dictation,
+                                                            )
+                                                        });
+                                                        (TranscriptionOutcome::Typed, notice)
                                                     }
-                                                    let notice = post_process_failed.then(|| {
-                                                        Notice::new(
-                                                            NoticeCode::PostProcessFailed,
-                                                            NoticeSource::Dictation,
+                                                    Err(e) => {
+                                                        warn!(
+                                                            "Saved target unavailable ({e}); backing up transcription to clipboard"
+                                                        );
+                                                        let _ = crate::clipboard::copy_to_clipboard_only(
+                                                            &ah_clone,
+                                                            &final_text,
+                                                        );
+                                                        (
+                                                            TranscriptionOutcome::Typed,
+                                                            post_process_failed.then(|| {
+                                                                Notice::new(
+                                                                    NoticeCode::PostProcessFailed,
+                                                                    NoticeSource::Dictation,
+                                                                )
+                                                            }),
                                                         )
-                                                    });
-                                                    (TranscriptionOutcome::Typed, notice)
+                                                    }
                                                 }
-                                                Ok(utils::PasteOutcome::Blocked) => (
-                                                    TranscriptionOutcome::Failed,
-                                                    Some(Notice::new(
-                                                        NoticeCode::PasteBlockedElevated,
-                                                        NoticeSource::Dictation,
-                                                    )),
-                                                ),
-                                                Err(e) => {
-                                                    error!("Failed to paste transcription: {}", e);
-                                                    (
-                                                        TranscriptionOutcome::Failed,
-                                                        Some(Notice::new(
-                                                            NoticeCode::PasteFailed,
-                                                            NoticeSource::Dictation,
-                                                        )),
-                                                    )
+                                            }
+                                            crate::target_field::DictationTargetMode::NoTargetField => {
+                                                // Case B: no target text field was focused at start —
+                                                // copy final text to clipboard for manual Ctrl+V.
+                                                crate::target_field::clear();
+                                                match crate::clipboard::copy_to_clipboard_only(
+                                                    &ah_clone,
+                                                    &final_text,
+                                                ) {
+                                                    Ok(()) => {
+                                                        debug!(
+                                                            "Copied transcription to clipboard in {:?}",
+                                                            paste_time.elapsed()
+                                                        );
+                                                        if owns_ui() {
+                                                            notices::clear(
+                                                                &ah_clone,
+                                                                NoticeSource::Dictation,
+                                                            );
+                                                        }
+                                                        let notice = post_process_failed.then(|| {
+                                                            Notice::new(
+                                                                NoticeCode::PostProcessFailed,
+                                                                NoticeSource::Dictation,
+                                                            )
+                                                        });
+                                                        (TranscriptionOutcome::Typed, notice)
+                                                    }
+                                                    Err(e) => {
+                                                        error!(
+                                                            "Failed to copy transcription to clipboard: {}",
+                                                            e
+                                                        );
+                                                        (
+                                                            TranscriptionOutcome::Failed,
+                                                            Some(Notice::new(
+                                                                NoticeCode::PasteFailed,
+                                                                NoticeSource::Dictation,
+                                                            )),
+                                                        )
+                                                    }
                                                 }
-                                            };
+                                            }
+                                        };
                                         match (owns_ui(), notice) {
                                             (true, Some(notice)) => {
                                                 notices::raise(&ah_clone, notice)
@@ -978,6 +1054,7 @@ impl ShortcutAction for TranscribeAction {
                                     .map(|_| ())
                                     .unwrap_or_else(|e| {
                                         error!("Failed to start the paste thread: {:?}", e);
+                                        crate::target_field::clear();
                                         utils::hide_recording_overlay(&ah);
                                         set_tray_state(&ah, TrayIconState::Idle);
                                         emit_transcription_complete(
@@ -990,6 +1067,7 @@ impl ShortcutAction for TranscribeAction {
                             }
                         }
                         Err(err) => {
+                            crate::target_field::clear();
                             if rm.was_cancelled_since(cancel_generation) {
                                 debug!(
                                     "Transcription operation cancelled after transcription error"
@@ -1033,6 +1111,7 @@ impl ShortcutAction for TranscribeAction {
                 }
             } else {
                 debug!("No samples retrieved from recording stop");
+                crate::target_field::clear();
                 // Tear down any streaming worker so its channel doesn't leak.
                 tm.cancel_stream();
                 utils::hide_recording_overlay(&ah);

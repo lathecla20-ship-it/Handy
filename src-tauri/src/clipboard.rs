@@ -60,6 +60,15 @@ fn write_text_to_clipboard(app_handle: &AppHandle, text: &str) -> Result<(), Str
         .map_err(|e| format!("Failed to write to clipboard: {}", e))
 }
 
+/// Copies `text` directly to the system clipboard without sending any paste
+/// keystrokes or auto-submit keys (used when no target text field was focused
+/// at dictation start).
+pub fn copy_to_clipboard_only(app_handle: &AppHandle, text: &str) -> Result<(), String> {
+    let _paste = PASTE_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+    info!("No target text field captured; copying transcription to clipboard only");
+    write_text_to_clipboard(app_handle, text)
+}
+
 fn finish_clipboard_paste(
     paste_result: Result<(), String>,
     paste_delay_after_ms: u64,

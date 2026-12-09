@@ -55,6 +55,10 @@ const OVERLAY_HEIGHT: f64 = 50.0;
 const OVERLAY_STREAM_WIDTH: f64 = 400.0;
 const OVERLAY_STREAM_HEIGHT: f64 = 120.0;
 
+// Discreet circular audio-wave orb used when transcribing directly into a
+// captured text field (Case A), placed in the bottom-right corner.
+const OVERLAY_ORB_SIZE: f64 = 56.0;
+
 const NOTICE_STATE: &str = "notice";
 const LIVE_NOTICE_STATE: &str = "live_notice";
 
@@ -77,7 +81,9 @@ fn notice_state(session_is_live: bool) -> &'static str {
 
 /// Overlay window size (logical) for a given UI state.
 fn overlay_dimensions(state: &str) -> (f64, f64) {
-    if is_live_state(state) {
+    if state == "orb" {
+        (OVERLAY_ORB_SIZE, OVERLAY_ORB_SIZE)
+    } else if is_live_state(state) {
         (OVERLAY_STREAM_WIDTH, OVERLAY_STREAM_HEIGHT)
     } else {
         (OVERLAY_WIDTH, OVERLAY_HEIGHT)
@@ -340,6 +346,23 @@ fn windows_overlay_bounds(
     let content_scale = scale * text_scale;
     let width = (logical_width * content_scale).round().max(1.0) as i32;
     let height = (logical_height * content_scale).round().max(1.0) as i32;
+
+    if (logical_width - OVERLAY_ORB_SIZE).abs() < f64::EPSILON
+        && (logical_height - OVERLAY_ORB_SIZE).abs() < f64::EPSILON
+    {
+        let right_margin = (24.0 * scale).round();
+        let bottom_margin = (56.0 * scale).round();
+        let x = (monitor_position.x as f64 + monitor_size.width as f64
+            - width as f64
+            - right_margin)
+            .round() as i32;
+        let y = (monitor_position.y as f64 + monitor_size.height as f64
+            - height as f64
+            - bottom_margin)
+            .round() as i32;
+        return (x, y, width, height);
+    }
+
     let x = (monitor_position.x as f64 + (monitor_size.width as f64 - width as f64) / 2.0).round()
         as i32;
     let y = match overlay_position {
@@ -648,6 +671,12 @@ pub fn emit_recording_ready(app_handle: &AppHandle) {
     let _ = app_handle.run_on_main_thread(move || {
         let _ = handle.emit_to("recording_overlay", "recording-ready", ());
     });
+}
+
+/// Shows the discreet circular audio-wave orb (Case A: transcribing directly
+/// into a captured text field).
+pub fn show_orb_overlay(app_handle: &AppHandle) {
+    show_overlay_state(app_handle, "orb");
 }
 
 /// Shows the recording overlay window with fade-in animation

@@ -28,6 +28,7 @@ mod settings;
 mod shortcut;
 mod signal_handle;
 mod system_languages;
+mod target_field;
 mod transcription_coordinator;
 mod transcription_hook;
 mod tray;

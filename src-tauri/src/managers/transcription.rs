@@ -1431,6 +1431,10 @@ fn agreed_language(transcripts: &[Transcript]) -> Option<String> {
 }
 
 fn emit_stream_text(app_handle: &AppHandle, committed: &str, tentative: &str) {
+    if crate::target_field::is_invisible_mode() {
+        crate::target_field::on_stream_committed(committed);
+        return;
+    }
     let _ = StreamTextEvent {
         committed: committed.to_string(),
         tentative: tentative.to_string(),

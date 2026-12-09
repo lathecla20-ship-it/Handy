@@ -17,6 +17,7 @@ import type { ModelStateEvent } from "@/lib/types/events";
 import { getLanguageDirection } from "@/lib/utils/rtl";
 
 type OverlayState =
+  | "orb"
   | "recording"
   | "streaming"
   | "transcribing"
@@ -106,7 +107,11 @@ const RecordingOverlay: React.FC = () => {
         // Reset synchronously before settings I/O. A fast microphone can emit
         // recording-ready while the awaits below are in flight; resetting after
         // them would overwrite that event and leave the overlay stuck arming.
-        if (overlayState === "recording" || overlayState === "streaming") {
+        if (
+          overlayState === "orb" ||
+          overlayState === "recording" ||
+          overlayState === "streaming"
+        ) {
           setCaptureReady(false);
           smoothedLevelsRef.current = Array(16).fill(0);
           setLevels(Array(WAVE_BARS).fill(0));
@@ -352,6 +357,34 @@ const RecordingOverlay: React.FC = () => {
   const dismissNotice = shownNotice
     ? () => commands.dismissOverlayNotice()
     : undefined;
+
+  // ---- Discreet circular audio-wave orb (Case A: transcribing directly into
+  // a captured target text field, never obstructing the user's input) ----
+  if (state === "orb") {
+    const orbBars = levels.slice(0, 5);
+    return (
+      <div className={`orb-stage ov-fade ${isVisible ? "show" : ""}`}>
+        <button
+          type="button"
+          className={`orb-circle ${captureReady ? "ready" : "arming"}`}
+          aria-label={t("tray.cancel")}
+          title={t("tray.cancel")}
+          onClick={() => commands.cancelOperation()}
+        >
+          <span className="orb-wave" aria-hidden="true">
+            {orbBars.map((v, i) => (
+              <i
+                key={i}
+                style={{
+                  height: `${Math.max(4, Math.min(20, 4 + Math.pow(v, 0.7) * 16))}px`,
+                }}
+              />
+            ))}
+          </span>
+        </button>
+      </div>
+    );
+  }
 
   // ---- Live overlay: a pill that sculpts open into a panel ----
   const liveNotice = state === "live_notice" ? shownNotice : null;
